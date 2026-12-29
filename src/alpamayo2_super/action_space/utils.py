@@ -22,6 +22,9 @@ from alpamayo2_super.common import logging
 logger = logging.RankedLogger(__name__, rank_zero_only=False)
 logger.setLevel("INFO")
 
+# First ridge tried after a failed factorization when the caller passed zero.
+_MIN_RETRY_RIDGE = 1e-8
+
 
 def unwrap_angle(phi: torch.Tensor) -> torch.Tensor:
     """Unwrap the last dimension of the tensor to make sure the diff is in (-pi, pi]."""
@@ -306,8 +309,14 @@ def solve_xs_eq_y(
                 rhs = rhs.to(lhs.dtype)
             L = torch.linalg.cholesky(lhs)
         except RuntimeError as e:
+            # A larger ridge cannot repair NaN or infinite values, so retrying would never end.
+            if not torch.isfinite(lhs).all():
+                raise ValueError(
+                    "solve_xs_eq_y received non-finite values; "
+                    "check the input trajectory for NaN or infinite positions."
+                ) from e
             logger.error(f"Error in cholesky decomposition: {e}", exc_info=True)
-            ridge *= 10
+            ridge = max(ridge * 10, _MIN_RETRY_RIDGE)
             logger.warning(f"Resolving singularity using ridge {ridge}")
 
     return torch.cholesky_solve(rhs.unsqueeze(-1), L).squeeze(-1)  # (..., N)
